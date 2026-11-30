@@ -55,12 +55,12 @@ def test_the_registry_ships_with_the_package():
 
 def test_the_cns_extra_is_pinned_to_the_v3_0_0_tag():
     (spec,) = PYPROJECT["project"]["optional-dependencies"]["cns"]
-    assert spec == "cns @ git+https://github.com/wking53214/CNS.git@v4.3.0"
+    assert spec == "cns @ git+https://github.com/wking53214/CNS.git@v4.4.0"
 
 
 def test_the_cns_pin_comment_names_the_commit_the_tag_peels_to():
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
-    assert '@v4.3.0"]  # v4.3.0 = 3f033c3d4dbefefdc8e1517696466de8cc7932f5\n' in text
+    assert '@v4.4.0"]  # v4.4.0 = 3c3321710eba7549bd13ee4c7e227399e4021722\n' in text
 
 
 def test_ci_runs_the_static_gates_on_three_pythons():
