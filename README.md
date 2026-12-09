@@ -10,6 +10,24 @@
 
 **What ASSAY does not do:** it does not scan production code, it does not act on the repositories it is used to grade (only Warden writes to a codebase in the circuit), it is not a product, and it has no known users outside the author's repositories.
 
+**Contents**
+
+- [What This Is](#what-this-is)
+- [Role Within ≡TACK](#role-within-tack)
+- [1. Pipeline Position & Role](#1-pipeline-position--role)
+- [2. Full System Scope & Architectural Depth](#2-full-system-scope--architectural-depth)
+- [3. What It Does NOT Do / Non-Goals](#3-what-it-does-not-do--non-goals)
+- [4. Brutally Honest Current Status & Gaps](#4-brutally-honest-current-status--gaps)
+- [5. Core Invariants & Guarantees](#5-core-invariants--guarantees)
+- [6. Inputs, Outputs & Type Contracts](#6-inputs-outputs--type-contracts)
+- [7. Stack Integration Topology](#7-stack-integration-topology)
+- [8. Optional CNS connection](#8-optional-cns-connection)
+- [9. Install, commands, exit codes, logging](#9-install-commands-exit-codes-logging)
+- [10. Security and limits](#10-security-and-limits)
+- [11. What Broke and How It Was Fixed](#11-what-broke-and-how-it-was-fixed)
+- [12. Self-Hosting](#12-self-hosting)
+- [13. Ceilings Code Cannot Fix](#13-ceilings-code-cannot-fix)
+
 ## What This Is
 
 In short, ASSAY is a test answer key: damaged code samples whose correct verdicts are known in advance, so the other tools can be graded against it. To try it: install as in section 9, then run `python3 verify_manifest.py --strict`. Section 4 says what is proven and what is not, section 11 lists what broke in this repository and how it was fixed, and section 13 says what code cannot fix.
@@ -25,7 +43,7 @@ In short, ASSAY is a test answer key: damaged code samples whose correct verdict
 - **Verified versus declared.** Verified on 2026-11-17 (EXECUTED, Python 3.13): `python3 verify_manifest.py --strict` exited 0 and 60 of 60 claims held. 13 of 27 entries are `UNVALIDATED`, meaning the verifier only confirms their files are unchanged. The whole test suite passed with the `cns` extra installed, so the CNS gate tests ran; its only skips were the two consumer tests and the Ghost baseline test, which were then run on their own (`tests/test_consumers.py` as above, `tests/test_ghost_baseline.py` with the pinned ghost_tools) and passed. `ruff check .` and `mypy` reported nothing. Not run: CI.
 - **Trust boundary.** Specimens run in a sandbox that is a safety net, not a wall. The CNS gate runs the candidate's own verifier with no sandbox, so point it only at a checkout you trust (section 10).
 
-Last checked 2026-11-17 at commit `4da9641`. License: Apache-2.0 (`LICENSE`). Maintainer: William N. King.
+Last checked 2026-12-09 at commit `3af2623` (verify_manifest.py --strict, 60 of 60 claims). License: Apache-2.0 (`LICENSE`). Maintainer: William N. King.
 
 ## 1. Pipeline Position & Role
 
@@ -94,7 +112,7 @@ The numbers below are generated. If they ever disagree with what the verifier fi
 
 - `specimens/reference/sovereign_kernel.py` is listed as a working reference, but it loads five sibling files from its own folder and three of them live in `specimens/pairs/`. It cannot run where it sits. The verifier proves it by placing its siblings next to it in a scratch folder. The same is true of `specimens/pairs/sre_system_resilience_evaluator_adapter.py`, which needs `specimens/reference/resilience_stability_kernel.py` beside it. Nobody has changed the layout, because that would change the specimens.
 - The sandbox is a safety net for accidents and careless code, not a wall. See the top of `assay_production/sandbox.py` for exactly what it blocks and what it cannot.
-- If numpy or matplotlib is missing, the claims that need them are reported as `SKIP` instead of being counted as drift, but a skipped claim is not a proof: the verifier exits 1 and says the key is not proven (use `--allow-skips` to accept the gap knowingly, section 9). Install them with `pip install numpy matplotlib` to run every claim, normally, so that their own dependencies come with them (do not use `--no-deps`: matplotlib needs packages of its own, such as `packaging`, and without them a claim that imports it fails, with the missing module named in the message, for example `ModuleNotFoundError: No module named 'packaging'`, instead of being skipped); with both installed (and a SWIZZLE and a WARDEN checkout beside this one, or `SWIZZLE_ROOT` / `WARDEN_ROOT` set), `pytest` skips nothing. CI installs them with `pip install -c ci-constraints.txt numpy matplotlib`, which pins numpy 2.4.6 on Python 3.11, numpy 2.5.4 on Python 3.12 and later, and matplotlib 3.11.2, so that the number of claims that run cannot change because an upstream release did (`tests/test_ci_constraints.py` fails if that file, this sentence and the workflow disagree). The number of tests is deliberately not written here: it changes with every commit, and `tests/test_docs_claims.py` fails if this file quotes a pass count.
+- If numpy or matplotlib is missing, the claims that need them are reported as `SKIP` instead of being counted as drift, but a skipped claim is not a proof: the verifier exits 1 and says the key is not proven (use `--allow-skips` to accept the gap knowingly, section 9). Install them with `pip install numpy matplotlib` to run every claim, normally, so that their own dependencies come with them (do not use `--no-deps`: matplotlib needs packages of its own, such as `packaging`, and without them a claim that imports it fails, with the missing module named in the message, for example `ModuleNotFoundError: No module named 'packaging'`, instead of being skipped); with both installed (and a SWIZZLE and a WARDEN checkout beside this one, or `SWIZZLE_ROOT` / `WARDEN_ROOT` set, the `cns` extra installed and `ghost_tools` installed), `pytest` skips nothing; without CNS or `ghost_tools` the tests that need them skip, so a plain run can show skips. CI installs them with `pip install -c ci-constraints.txt numpy matplotlib`, which pins numpy 2.4.6 on Python 3.11, numpy 2.5.4 on Python 3.12 and later, and matplotlib 3.11.2, so that the number of claims that run cannot change because an upstream release did (`tests/test_ci_constraints.py` fails if that file, this sentence and the workflow disagree). The number of tests is deliberately not written here: it changes with every commit, and `tests/test_docs_claims.py` fails if this file quotes a pass count.
 - `specimens/reference/agent-factory-tactical-agents.py` raises `KeyError: 'AGENT_000'` in `initialize_full_agent_array()` as written. That is a defect in the specimen. It is left as it is, because editing a specimen is a change to the answer key, and the claim for that specimen does not assert that function (CHANGELOG, 0.11.1).
 - The full test suite is slow. It runs the verifier and the sandbox many times, and on the maintainer's machine a complete run takes a long time (run it in the background). The verifier alone takes seconds. CI runs the suite on three Pythons, so a push is not checked quickly.
 - The name `cns` on PyPI belongs to an unrelated project. This repository only reaches CNS through the git URL in `pyproject.toml`, so the problem appears if someone installs CNS by that bare name.
