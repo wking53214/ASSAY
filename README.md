@@ -10,6 +10,24 @@
 
 **What ASSAY does not do:** it does not scan production code, it does not act on the repositories it is used to grade (only Warden writes to a codebase in the circuit), it is not a product, and it has no known users outside the author's repositories.
 
+**Contents**
+
+- [What This Is](#what-this-is)
+- [Role Within ≡TACK](#role-within-tack)
+- [1. Pipeline Position & Role](#1-pipeline-position--role)
+- [2. Full System Scope & Architectural Depth](#2-full-system-scope--architectural-depth)
+- [3. What It Does NOT Do / Non-Goals](#3-what-it-does-not-do--non-goals)
+- [4. Brutally Honest Current Status & Gaps](#4-brutally-honest-current-status--gaps)
+- [5. Core Invariants & Guarantees](#5-core-invariants--guarantees)
+- [6. Inputs, Outputs & Type Contracts](#6-inputs-outputs--type-contracts)
+- [7. Stack Integration Topology](#7-stack-integration-topology)
+- [8. Optional CNS connection](#8-optional-cns-connection)
+- [9. Install, commands, exit codes, logging](#9-install-commands-exit-codes-logging)
+- [10. Security and limits](#10-security-and-limits)
+- [11. What Broke and How It Was Fixed](#11-what-broke-and-how-it-was-fixed)
+- [12. Self-Hosting](#12-self-hosting)
+- [13. Ceilings Code Cannot Fix](#13-ceilings-code-cannot-fix)
+
 ## What This Is
 
 In short, ASSAY is a test answer key: damaged code samples whose correct verdicts are known in advance, so the other tools can be graded against it. To try it: install as in section 9, then run `python3 verify_manifest.py --strict`. Section 4 says what is proven and what is not, section 11 lists what broke in this repository and how it was fixed, and section 13 says what code cannot fix.
