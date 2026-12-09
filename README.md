@@ -25,7 +25,7 @@ In short, ASSAY is a test answer key: damaged code samples whose correct verdict
 - **Verified versus declared.** Verified on 2026-11-17 (EXECUTED, Python 3.13): `python3 verify_manifest.py --strict` exited 0 and 60 of 60 claims held. 13 of 27 entries are `UNVALIDATED`, meaning the verifier only confirms their files are unchanged. The whole test suite passed with the `cns` extra installed, so the CNS gate tests ran; its only skips were the two consumer tests and the Ghost baseline test, which were then run on their own (`tests/test_consumers.py` as above, `tests/test_ghost_baseline.py` with the pinned ghost_tools) and passed. `ruff check .` and `mypy` reported nothing. Not run: CI.
 - **Trust boundary.** Specimens run in a sandbox that is a safety net, not a wall. The CNS gate runs the candidate's own verifier with no sandbox, so point it only at a checkout you trust (section 10).
 
-Last checked 2026-11-17 at commit `4da9641`. License: Apache-2.0 (`LICENSE`). Maintainer: William N. King.
+Last checked 2026-12-09 at commit `3af2623` (verify_manifest.py --strict, 60 of 60 claims). License: Apache-2.0 (`LICENSE`). Maintainer: William N. King.
 
 ## 1. Pipeline Position & Role
 
