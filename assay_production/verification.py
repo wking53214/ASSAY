@@ -222,8 +222,8 @@ def _live_asserts(func: ast.FunctionDef) -> list:
                 walk(node.body, True)
                 walk(node.orelse, True)
             else:
-                for field in ("body", "orelse", "finalbody", "handlers"):
-                    inner = getattr(node, field, None)
+                for child_attr in ("body", "orelse", "finalbody", "handlers"):
+                    inner = getattr(node, child_attr, None)
                     if isinstance(inner, list):
                         walk(inner, guarded)
     walk(func.body, False)
