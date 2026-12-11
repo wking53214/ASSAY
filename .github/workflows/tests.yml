@@ -22,6 +22,10 @@ jobs:
       - run: pip install -c ci-constraints.txt numpy matplotlib
       # Static gates first: they take seconds. The specimens are deliberately
       # damaged files and are excluded in pyproject.toml.
+      # ruff is pinned so a new release cannot start failing CI with no change in this repo: PR #46 (README only)
+      # failed on 0.17.7 after main passed on 0.17.6. To bump: change the version here, run `ruff check .` on the
+      # new version, and fix or configure whatever it reports in the same change.
+      - run: pip install "ruff==0.17.7"
       - run: ruff check .
       - run: mypy
       # Prove the answer key (about 5 seconds). A claim that could not be run
