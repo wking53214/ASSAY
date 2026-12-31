@@ -45,7 +45,10 @@ What a run gets
   connection, or to read the process-inspection files under /proc or the
   usual credential files of the real home directory is refused and recorded
   as a violation. A violation fails the verification even if the specimen
-  catches the error.
+  catches the error. A name used with a folder handle (``dir_fd``) is judged
+  from that folder. No program is an exception: matplotlib's question to
+  ``fc-list`` is refused too, but not recorded, because matplotlib asks it in
+  normal use and carries on without the answer.
 - Stray-write detection by comparison, not by watching the shared system
   temp directory. Before and after every run the places a specimen could
   plausibly have written are listed: the specimen source tree (the folders
@@ -58,7 +61,9 @@ Honest limits
 -------------
 This is a safety net for accidents and careless code, not a security
 boundary. A determined hostile program can get around an audit hook (for
-example through the ``ctypes`` module calling the C library directly), and
+example through the ``ctypes`` module calling the C library directly, through
+a second interpreter, which has no hook, by changing the guard's own state in
+``__main__``, or with an SQL ``ATTACH`` of a database elsewhere), and
 the after-the-fact comparison only sees the places listed above: a write by
 such a program into some other directory (including the shared /tmp) is not
 seen. A hostile specimen that finds the report pipe inside its own process
@@ -251,6 +256,7 @@ def _violate(what):
 
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
 
 def _database_inside(name):
     """SQLite creates its own files, so the connection is judged. A name may be a plain path or a file: address."""
