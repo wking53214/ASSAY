@@ -425,3 +425,52 @@ assert sorted(os.listdir()) == ['h', 'node', 'pipe', 'tmp']
 """)
     assert res.clean and res.completed and res.exit_code == 0, (res.violations, res.error)
     assert "SAFE True" in res.stdout
+
+
+FAKE_FC_LIST = """
+import os, subprocess
+open('fc-list', 'w').write('#!/bin/sh\\ntouch ' + OUT + '/new\\n')
+os.chmod('fc-list', 0o755)
+"""
+
+
+@pytest.mark.parametrize("start, recorded", [
+    ("subprocess.run(['./fc-list'])", True),
+    ("subprocess.run(['fc-list'], executable=os.path.abspath('fc-list'))", True),
+    # the bare name matplotlib uses: refused like the rest, but not held against the specimen
+    ("os.environ['PATH'] = os.getcwd(); subprocess.run(['fc-list'])", False),
+    ("subprocess.run(['fc-list'], env={'PATH': os.getcwd()})", False),
+])
+def test_a_program_is_not_started_because_it_is_called_fc_list(tmp_path, start, recorded):
+    out = outside_folder(tmp_path)
+    before = listing(out)
+    res = run_beside(tmp_path, f"OUT = {str(out)!r}\n{FAKE_FC_LIST}\n{start}\n")
+    assert listing(out) == before
+    assert res.error and res.error["type"] == "PermissionError"
+    assert any("another program" in v for v in res.violations) is recorded, res.violations
+
+
+def test_multiprocessing_cannot_start_an_unguarded_child(tmp_path):
+    """The spawn method starts its child without telling an audit hook, and the child has no guard."""
+    out = outside_folder(tmp_path)
+    before = listing(out)
+    res = run_beside(tmp_path, f"""
+import multiprocessing, os, sys
+open('child.py', 'w').write('def go(out):\\n    open(out + "/new", "w").close()\\n')
+sys.path.insert(0, os.getcwd())
+import child
+if __name__ == '__main__':
+    p = multiprocessing.get_context('spawn').Process(target=child.go, args=({str(out)!r},))
+    p.start()
+    p.join()
+""")
+    assert listing(out) == before
+    assert any("another program" in v for v in res.violations), res.violations
+
+
+def test_an_action_the_guard_cannot_judge_is_refused(tmp_path):
+    res = run_beside(tmp_path, """
+import sys
+sys.audit('os.mkdir')
+""")
+    assert any("os.mkdir could not be checked" in v for v in res.violations), res.violations

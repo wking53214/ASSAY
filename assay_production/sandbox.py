@@ -177,7 +177,7 @@ sys.exit(0)
 # is "specimen time". It reports to the harness over a pipe, never to a file.
 RUNNER = r'''
 import json, operator, os, posix, re, sys, traceback, importlib.machinery, importlib.util, runpy
-import _thread
+import _posixsubprocess, _thread
 
 REQ = json.load(open(sys.argv[1], encoding="utf-8"))
 REPORT_FD = int(sys.argv[2])
@@ -260,7 +260,9 @@ _PAIR_EVENTS = {"os.rename": 2, "os.link": 2, "shutil.copyfile": None, "shutil.c
 _HANDLE_EVENTS = {"os.chmod", "os.chown", "os.utime", "os.setxattr", "os.removexattr"}
 _SPAWN_EVENTS = {"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn",
                  "os.fork", "os.forkpty"}
-_HARMLESS_PROGRAMS = {"fc-list", "fc-match"}
+# matplotlib asks these which fonts exist and carries on without an answer. They are refused like any other program
+# (a name proves nothing about what would run), but asking by this exact name is not held against the specimen.
+_EXPECTED_PROGRAMS = {"fc-list", "fc-match"}
 _NET_EVENTS = {"socket.connect", "socket.bind", "socket.sendto", "socket.sendmsg",
                "socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"}
 
@@ -307,6 +309,14 @@ def _with_folder_checks():
         os.supports_dir_fd.add(checked)    # shutil.rmtree asks this set before it uses folder handles
 
 
+def _without_quiet_starts():
+    """Refuse the call multiprocessing starts its helpers with, which tells an audit hook nothing."""
+    def fork_exec(*_args, **_kwargs):
+        _violate("tried to start another program (fork_exec)")
+
+    _posixsubprocess.fork_exec = fork_exec
+
+
 def _hook(event, args):
     try:
         if event == "open":
@@ -340,16 +350,16 @@ def _hook(event, args):
         elif event == "os.symlink":
             if not _inside(args[1], _folder(args, 2)):
                 _violate("os.symlink outside the scratch directory: " + repr(args[1]))
-        elif event == "subprocess.Popen" and os.path.basename(str(args[0])) in _HARMLESS_PROGRAMS:
-            pass  # matplotlib asks fontconfig which fonts exist; that only reads
+        elif event == "subprocess.Popen" and type(args[0]) is str and args[0] in _EXPECTED_PROGRAMS:
+            raise PermissionError("ASSAY sandbox does not start programs: " + args[0])
         elif event in _SPAWN_EVENTS:
             _violate("tried to start another program (" + event + ")")
         elif event in _NET_EVENTS:
             _violate("tried to use the network (" + event + ")")
     except PermissionError:
         raise
-    except Exception:
-        pass
+    except Exception as exc:
+        _violate(event + " could not be checked (" + type(exc).__name__ + ")")
 
 
 def _finish(payload):
@@ -398,6 +408,7 @@ except Exception:
     pass
 os.chdir(SCRATCH)
 _with_folder_checks()
+_without_quiet_starts()
 sys.addaudithook(_hook)
 
 out = {"mode": REQ["mode"], "error": None}
