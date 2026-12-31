@@ -13,6 +13,13 @@ the owner's decision.
 
 ## [Unreleased]
 
+### Security
+
+- The sandbox's write guard judges a name used with a folder handle (`dir_fd`) from that folder. Before, `shutil.rmtree` on a folder outside the scratch directory emptied it, and a write, rename or delete through a handle was not noticed. It also covers `os.mknod`, `os.mkfifo`, mode, owner, time and attribute changes through an open handle, SQLite databases, and removing `/dev/null`.
+- The sandbox starts no program at all. The exception for `fc-list` and `fc-match` went by file name, so any script with that name ran unguarded. matplotlib carries on without them and finds fonts in the standard folders. The child that `multiprocessing` starts in spawn or forkserver mode is refused too.
+- A checked action the guard cannot judge is refused and recorded. Before, it was let through.
+- What a hostile specimen can still do is in the docstring of `sandbox.py` and in README section 4. Run specimens you do not trust in a disposable environment.
+
 ### Changed
 
 - The CNS pin moves from `v4.5.1` to `v5.0.0` (`728eda653956865dd3032104d355780191fae8de`, a lightweight tag; the breaking changes are in `cns_composition`, and the `cns` package is the same in both but for its version string) and the Warden pin from `1a2bd3bc3646b987da368d8a4f03d2fc0716d1e5` to `b5f2b99f9e6cdc471cb4582964f5ea1dc63bbabf`, the Warden commit that moves its own CNS pin to `v5.0.0` (Warden 1.4.1, after its tag `v1.4.1`; Warden's code is that of 1.3.0 but for the version string). The two move together because pip refuses two different `cns` pins in one install. No ASSAY code changed but the install hint.

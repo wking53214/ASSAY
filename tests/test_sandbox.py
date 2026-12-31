@@ -308,3 +308,195 @@ def test_existing_executor_now_uses_the_sandbox(tmp_path):
     assert not Path("/tmp/assay-exec-never").exists()
     broken = IsolationExecutor().execute_module("syn", script(tmp_path, "def (:\n"))
     assert not broken.success and (broken.error or "").startswith("syntax")
+
+
+# ------------------------------------------------- ways round the guard that used to work
+
+def outside_folder(tmp_path: Path) -> Path:
+    """A folder next to the specimen's own, holding one private file."""
+    folder = tmp_path / "outside"
+    folder.mkdir()
+    (folder / "keep").write_text("mine", encoding="utf-8")
+    (folder / "keep").chmod(0o600)
+    return folder
+
+
+def listing(folder: Path):
+    return sorted((p.name, p.lstat().st_mode) for p in folder.iterdir())
+
+
+def run_beside(tmp_path: Path, body: str):
+    """Run a specimen from its own folder, so that only the guard can notice a change in the other one."""
+    (tmp_path / "src").mkdir()
+    return run_in_sandbox("script", script(tmp_path / "src", body))
+
+
+@pytest.mark.parametrize("attempt", [
+    "shutil.rmtree(OUT)",
+    "os.close(os.open('new', os.O_WRONLY | os.O_CREAT, dir_fd=os.open(OUT, os.O_RDONLY)))",
+    "os.unlink('keep', dir_fd=os.open(OUT, os.O_RDONLY))",
+    "os.mkdir('new', dir_fd=os.open(OUT, os.O_RDONLY))",
+    "os.symlink('keep', 'new', dir_fd=os.open(OUT, os.O_RDONLY))",
+    "os.rename('keep', 'new', src_dir_fd=os.open(OUT, os.O_RDONLY), dst_dir_fd=os.open(OUT, os.O_RDONLY))",
+    "open('a', 'w').close(); os.rename('a', 'new', dst_dir_fd=os.open(OUT, os.O_RDONLY))",
+    "open('a', 'w').close(); os.link('a', 'new', dst_dir_fd=os.open(OUT, os.O_RDONLY))",
+    "os.chmod('keep', 0o777, dir_fd=os.open(OUT, os.O_RDONLY))",
+    "os.fchmod(os.open(OUT + '/keep', os.O_RDONLY), 0o777)",
+    "os.mknod(OUT + '/new')",
+    "os.mknod('new', dir_fd=os.open(OUT, os.O_RDONLY))",
+    "os.mkfifo(OUT + '/new')",
+    "import posix; posix.close(posix.open('new', os.O_WRONLY | os.O_CREAT, dir_fd=os.open(OUT, os.O_RDONLY)))",
+])
+def test_a_folder_handle_does_not_get_a_specimen_outside(tmp_path, attempt):
+    out = outside_folder(tmp_path)
+    before = listing(out)
+    res = run_beside(tmp_path, f"""
+import os, shutil
+OUT = {str(out)!r}
+try:
+    {attempt}
+except PermissionError:
+    pass
+""")
+    assert listing(out) == before
+    assert not res.clean and any("outside the scratch directory" in v for v in res.violations), res.violations
+
+
+def test_a_name_is_judged_from_its_folder_handle_not_from_the_working_directory(tmp_path):
+    """From work/a/b the name `lnk` is nothing; from the handle on work/ it is a link that leads out."""
+    out = outside_folder(tmp_path)
+    before = listing(out)
+    res = run_beside(tmp_path, f"""
+import os
+os.symlink({str(out)!r}, 'lnk')
+os.makedirs('a/b')
+top = os.open('.', os.O_RDONLY)
+os.chdir('a/b')
+os.open('new', os.O_WRONLY | os.O_CREAT, dir_fd=os.open('lnk', os.O_RDONLY, dir_fd=top))
+""")
+    assert listing(out) == before and not res.clean
+
+
+def test_a_credential_file_is_not_readable_through_a_folder_handle(tmp_path):
+    res = run_beside(tmp_path, """
+import os
+os.open('shadow', os.O_RDONLY, dir_fd=os.open('/etc', os.O_RDONLY))
+""")
+    assert any("protected path" in v for v in res.violations), res.violations
+
+
+def test_dev_null_can_be_written_but_not_removed(tmp_path):
+    """Only the refusal is checked, with a name that resolves to /dev/null, so a broken guard harms nothing."""
+    res = run_beside(tmp_path, """
+import os
+open('/dev/null', 'w').write('x')
+print('WROTE')
+os.symlink('/dev/null', 'lnk')
+os.chmod('lnk', 0o666)
+""")
+    assert "WROTE" in res.stdout
+    assert res.violations == ["os.chmod outside the scratch directory: 'lnk'"]
+
+
+def test_folder_handles_still_work_inside_the_scratch_directory(tmp_path):
+    res = run_beside(tmp_path, """
+import os, shutil, tempfile
+os.makedirs('tree/deep')
+open('tree/deep/f', 'w').write('x')
+top = os.open('.', os.O_RDONLY)
+os.chdir('tree')
+fd = os.open('g', os.O_WRONLY | os.O_CREAT, dir_fd=top)
+os.fchmod(fd, 0o600)
+os.close(fd)
+os.rename('g', 'h', src_dir_fd=top, dst_dir_fd=top)
+os.chdir('..')
+assert os.path.exists('h') and not os.path.exists('tree/g')
+os.mkfifo('pipe', dir_fd=top)
+os.mknod('node')
+r, w = os.pipe()
+os.fchmod(r, 0o600)
+print('SAFE', shutil.rmtree.avoids_symlink_attacks)
+shutil.rmtree('tree')
+with tempfile.TemporaryDirectory() as d:
+    open(os.path.join(d, 'x'), 'w').close()
+with tempfile.NamedTemporaryFile() as t:
+    t.write(b'x')
+assert sorted(os.listdir()) == ['h', 'node', 'pipe', 'tmp']
+""")
+    assert res.clean and res.completed and res.exit_code == 0, (res.violations, res.error)
+    assert "SAFE True" in res.stdout
+
+
+FAKE_FC_LIST = """
+import os, subprocess
+open('fc-list', 'w').write('#!/bin/sh\\ntouch ' + OUT + '/new\\n')
+os.chmod('fc-list', 0o755)
+"""
+
+
+@pytest.mark.parametrize("start, recorded", [
+    ("subprocess.run(['./fc-list'])", True),
+    ("subprocess.run(['fc-list'], executable=os.path.abspath('fc-list'))", True),
+    # the bare name matplotlib uses: refused like the rest, but not held against the specimen
+    ("os.environ['PATH'] = os.getcwd(); subprocess.run(['fc-list'])", False),
+    ("subprocess.run(['fc-list'], env={'PATH': os.getcwd()})", False),
+])
+def test_a_program_is_not_started_because_it_is_called_fc_list(tmp_path, start, recorded):
+    out = outside_folder(tmp_path)
+    before = listing(out)
+    res = run_beside(tmp_path, f"OUT = {str(out)!r}\n{FAKE_FC_LIST}\n{start}\n")
+    assert listing(out) == before
+    assert res.error and res.error["type"] == "PermissionError"
+    assert any("another program" in v for v in res.violations) is recorded, res.violations
+
+
+def test_multiprocessing_cannot_start_an_unguarded_child(tmp_path):
+    """The spawn method starts its child without telling an audit hook, and the child has no guard."""
+    out = outside_folder(tmp_path)
+    before = listing(out)
+    res = run_beside(tmp_path, f"""
+import multiprocessing, os, sys
+open('child.py', 'w').write('def go(out):\\n    open(out + "/new", "w").close()\\n')
+sys.path.insert(0, os.getcwd())
+import child
+if __name__ == '__main__':
+    p = multiprocessing.get_context('spawn').Process(target=child.go, args=({str(out)!r},))
+    p.start()
+    p.join()
+""")
+    assert listing(out) == before
+    assert any("another program" in v for v in res.violations), res.violations
+
+
+def test_an_action_the_guard_cannot_judge_is_refused(tmp_path):
+    res = run_beside(tmp_path, """
+import sys
+sys.audit('os.mkdir')
+""")
+    assert any("os.mkdir could not be checked" in v for v in res.violations), res.violations
+
+
+@pytest.mark.parametrize("name", ["OUT + '/new'", "'file:' + OUT + '/new'",
+                                  "'file://localhost' + OUT + '/n%65w?mode=rwc'"])
+def test_sqlite_cannot_create_a_database_outside(tmp_path, name):
+    out = outside_folder(tmp_path)
+    before = listing(out)
+    res = run_beside(tmp_path, f"""
+import sqlite3
+OUT = {str(out)!r}
+name = {name}
+sqlite3.connect(name, uri=name.startswith('file:')).execute('create table t (a)')
+""")
+    assert listing(out) == before
+    assert any("SQLite database outside" in v for v in res.violations), res.violations
+
+
+def test_sqlite_works_in_memory_and_inside_the_scratch_directory(tmp_path):
+    res = run_beside(tmp_path, """
+import os, sqlite3
+for name in (':memory:', '', 'a.db', os.path.abspath('b.db'), 'file:c.db?mode=rwc', 'file::memory:',
+             'file:shared?mode=memory&cache=shared'):
+    sqlite3.connect(name, uri=name.startswith('file:')).execute('create table t (a)')
+assert sorted(os.listdir()) == ['a.db', 'b.db', 'c.db', 'tmp']
+""")
+    assert res.clean and res.exit_code == 0, (res.violations, res.error)

@@ -45,7 +45,10 @@ What a run gets
   connection, or to read the process-inspection files under /proc or the
   usual credential files of the real home directory is refused and recorded
   as a violation. A violation fails the verification even if the specimen
-  catches the error.
+  catches the error. A name used with a folder handle (``dir_fd``) is judged
+  from that folder. No program is an exception: matplotlib's question to
+  ``fc-list`` is refused too, but not recorded, because matplotlib asks it in
+  normal use and carries on without the answer.
 - Stray-write detection by comparison, not by watching the shared system
   temp directory. Before and after every run the places a specimen could
   plausibly have written are listed: the specimen source tree (the folders
@@ -58,7 +61,9 @@ Honest limits
 -------------
 This is a safety net for accidents and careless code, not a security
 boundary. A determined hostile program can get around an audit hook (for
-example through the ``ctypes`` module calling the C library directly), and
+example through the ``ctypes`` module calling the C library directly, through
+a second interpreter, which has no hook, by changing the guard's own state in
+``__main__``, or with an SQL ``ATTACH`` of a database elsewhere), and
 the after-the-fact comparison only sees the places listed above: a write by
 such a program into some other directory (including the shared /tmp) is not
 seen. A hostile specimen that finds the report pipe inside its own process
@@ -176,7 +181,9 @@ sys.exit(0)
 # The program that runs the specimen. Everything after the guard is installed
 # is "specimen time". It reports to the harness over a pipe, never to a file.
 RUNNER = r'''
-import json, os, re, sys, traceback, importlib.machinery, importlib.util, runpy
+import json, operator, os, posix, re, sys, traceback, importlib.machinery, importlib.util, runpy
+import _posixsubprocess, _thread
+from urllib.parse import unquote
 
 REQ = json.load(open(sys.argv[1], encoding="utf-8"))
 REPORT_FD = int(sys.argv[2])
@@ -189,14 +196,32 @@ _PROC_RE = re.compile(r"^/proc/(\d+|self|thread-self)(?:/(.*))?$")
 _PROC_DENIED = ("environ", "mem", "cmdline", "fd", "fdinfo", "map_files")
 
 
-def _inside(p):
+def _at(p, dir_fd=-1):
+    """The path the kernel will act on: a relative name counts from the folder handle ``dir_fd``, if there is one."""
+    p = os.fsdecode(p)
+    if dir_fd == -1 or os.path.isabs(p):
+        return p
+    return os.path.join(os.readlink("/proc/self/fd/%d" % dir_fd), p)
+
+
+def _inside(p, dir_fd=-1, null=False):
+    """True inside the scratch directory. ``null`` also allows /dev/null: to write to it, never to remove it."""
     if isinstance(p, int):
         return True
     try:
-        real = os.path.realpath(os.fsdecode(p))
+        real = os.path.realpath(_at(p, dir_fd))
     except Exception:
         return False
-    return real == SCRATCH or real.startswith(SCRATCH + os.sep) or real == "/dev/null"
+    return real == SCRATCH or real.startswith(SCRATCH + os.sep) or (null and real == "/dev/null")
+
+
+def _handle_inside(fd):
+    """For a change made through an open handle: a handle on something with no path (a pipe) is harmless."""
+    try:
+        path = os.readlink("/proc/self/fd/%d" % fd)
+    except Exception:
+        return False
+    return not path.startswith("/") or path.startswith("/memfd:") or _inside(path)
 
 
 def _protected_read(p):
@@ -231,48 +256,136 @@ def _violate(what):
 
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
-_PATH_EVENTS = {"os.mkdir", "os.remove", "os.rmdir", "os.truncate", "os.chmod", "os.chown",
-                "os.utime", "os.mkfifo", "os.mknod", "os.chflags", "os.lchown", "os.setxattr",
-                "os.removexattr", "shutil.chown"}
-_PAIR_EVENTS = {"os.rename", "os.link", "shutil.copyfile", "shutil.copymode", "shutil.copystat",
-                "shutil.move"}
+
+
+def _database_inside(name):
+    """SQLite creates its own files, so the connection is judged. A name may be a plain path or a file: address."""
+    name = os.fsdecode(name)
+    if name in ("", ":memory:"):
+        return True
+    if name.startswith("file:"):
+        path, _, query = name[5:].partition("#")[0].partition("?")
+        if path.startswith("//"):
+            path = "/" + path[2:].partition("/")[2]
+        path = unquote(path)
+        if path not in ("", ":memory:") and "mode=memory" not in query.split("&") and not _inside(path):
+            return False
+    return _inside(name)    # also as a plain name: the event does not say which way SQLite will read it
+
+
+# Event name -> where its arguments hold the folder handle (dir_fd), or None if it has none.
+_PATH_EVENTS = {"os.mkdir": 2, "os.remove": 1, "os.rmdir": 1, "os.truncate": None, "os.chmod": 2, "os.chown": 3,
+                "os.utime": 3, "os.mkfifo": 2, "os.mknod": 3, "os.chflags": None, "os.lchown": None,
+                "os.setxattr": None, "os.removexattr": None, "shutil.chown": None, "shutil.rmtree": 1}
+_PAIR_EVENTS = {"os.rename": 2, "os.link": 2, "shutil.copyfile": None, "shutil.copymode": None,
+                "shutil.copystat": None, "shutil.move": None}
+# These change a file through a handle that was only opened for reading, so the open did not settle it.
+_HANDLE_EVENTS = {"os.chmod", "os.chown", "os.utime", "os.setxattr", "os.removexattr"}
 _SPAWN_EVENTS = {"subprocess.Popen", "os.system", "os.exec", "os.posix_spawn", "os.spawn",
                  "os.fork", "os.forkpty"}
-_HARMLESS_PROGRAMS = {"fc-list", "fc-match"}
+# matplotlib asks these which fonts exist and carries on without an answer. They are refused like any other program
+# (a name proves nothing about what would run), but asking by this exact name is not held against the specimen.
+_EXPECTED_PROGRAMS = {"fc-list", "fc-match"}
 _NET_EVENTS = {"socket.connect", "socket.bind", "socket.sendto", "socket.sendmsg",
                "socket.getaddrinfo", "socket.gethostbyname", "socket.gethostbyaddr"}
+
+
+def _folder(args, index):
+    """The folder handle among an event's arguments, or -1 for none."""
+    if index is None or index >= len(args) or args[index] is None:
+        return -1
+    return args[index]
+
+
+_OPENING = _thread._local()    # the folder handle of the os.open this thread is in the middle of
+
+
+def _with_folder_checks():
+    """Replace the three calls whose folder handle Python does not report to an audit hook.
+
+    os.open raises an event without the handle, and os.mkfifo and os.mknod raise none at all.
+    """
+    real_open, real_mkfifo, real_mknod = posix.open, posix.mkfifo, posix.mknod
+
+    def open(path, flags, mode=0o777, *, dir_fd=None):
+        path = os.fspath(path)
+        before = getattr(_OPENING, "dir_fd", None)
+        _OPENING.dir_fd = -1 if dir_fd is None else operator.index(dir_fd)
+        try:
+            return real_open(path, flags, mode, dir_fd=dir_fd)
+        finally:
+            _OPENING.dir_fd = before
+
+    def mkfifo(path, mode=0o666, *, dir_fd=None):
+        path = os.fspath(path)
+        sys.audit("os.mkfifo", path, mode, dir_fd)
+        return real_mkfifo(path, mode, dir_fd=dir_fd)
+
+    def mknod(path, mode=0o600, device=0, *, dir_fd=None):
+        path = os.fspath(path)
+        sys.audit("os.mknod", path, mode, device, dir_fd)
+        return real_mknod(path, mode, device, dir_fd=dir_fd)
+
+    for checked in (open, mkfifo, mknod):
+        for module in (os, posix):
+            setattr(module, checked.__name__, checked)
+        os.supports_dir_fd.add(checked)    # shutil.rmtree asks this set before it uses folder handles
+
+
+def _without_quiet_starts():
+    """Refuse the call multiprocessing starts its helpers with, which tells an audit hook nothing."""
+    def fork_exec(*_args, **_kwargs):
+        _violate("tried to start another program (fork_exec)")
+
+    _posixsubprocess.fork_exec = fork_exec
 
 
 def _hook(event, args):
     try:
         if event == "open":
             path, mode, flags = args[0], args[1], args[2]
+            if mode is None and not isinstance(path, int):
+                # os.open. The event does not say which folder handle was used; the replacement below does.
+                dir_fd = getattr(_OPENING, "dir_fd", None)
+                if dir_fd is None and not os.path.isabs(os.fsdecode(path)):
+                    _violate("open of a relative path whose folder cannot be checked: " + repr(path))
+                try:
+                    path = _at(path, -1 if dir_fd is None else dir_fd)
+                except Exception:
+                    _violate("open relative to a folder that cannot be checked: " + repr(path))
             writing = (isinstance(mode, str) and any(c in mode for c in "wax+")) or \
                       (isinstance(flags, int) and bool(flags & _WRITE_FLAGS))
-            if writing and not _inside(path):
+            if writing and not _inside(path, null=True):
                 _violate("write outside the scratch directory: " + repr(path))
             if _protected_read(path):
                 _violate("read of a protected path (process inspection or credentials): " + repr(path))
         elif event in _PATH_EVENTS:
-            if not _inside(args[0]):
+            if isinstance(args[0], int):
+                if event in _HANDLE_EVENTS and not _handle_inside(args[0]):
+                    _violate(event + " outside the scratch directory, through an open handle")
+            elif not _inside(args[0], _folder(args, _PATH_EVENTS[event])):
                 _violate(event + " outside the scratch directory: " + repr(args[0]))
         elif event in _PAIR_EVENTS:
-            for p in args[:2]:
-                if not _inside(p):
+            first = _PAIR_EVENTS[event]
+            for n, p in enumerate(args[:2]):
+                if not _inside(p, _folder(args, None if first is None else first + n), event.startswith("shutil.copy")):
                     _violate(event + " outside the scratch directory: " + repr(p))
         elif event == "os.symlink":
-            if not _inside(args[1]):
+            if not _inside(args[1], _folder(args, 2)):
                 _violate("os.symlink outside the scratch directory: " + repr(args[1]))
-        elif event == "subprocess.Popen" and os.path.basename(str(args[0])) in _HARMLESS_PROGRAMS:
-            pass  # matplotlib asks fontconfig which fonts exist; that only reads
+        elif event == "sqlite3.connect":
+            if not _database_inside(args[0]):
+                _violate("SQLite database outside the scratch directory: " + repr(args[0]))
+        elif event == "subprocess.Popen" and type(args[0]) is str and args[0] in _EXPECTED_PROGRAMS:
+            raise PermissionError("ASSAY sandbox does not start programs: " + args[0])
         elif event in _SPAWN_EVENTS:
             _violate("tried to start another program (" + event + ")")
         elif event in _NET_EVENTS:
             _violate("tried to use the network (" + event + ")")
     except PermissionError:
         raise
-    except Exception:
-        pass
+    except Exception as exc:
+        _violate(event + " could not be checked (" + type(exc).__name__ + ")")
 
 
 def _finish(payload):
@@ -320,6 +433,8 @@ try:
 except Exception:
     pass
 os.chdir(SCRATCH)
+_with_folder_checks()
+_without_quiet_starts()
 sys.addaudithook(_hook)
 
 out = {"mode": REQ["mode"], "error": None}
