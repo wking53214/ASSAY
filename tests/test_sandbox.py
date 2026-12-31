@@ -474,3 +474,29 @@ import sys
 sys.audit('os.mkdir')
 """)
     assert any("os.mkdir could not be checked" in v for v in res.violations), res.violations
+
+
+@pytest.mark.parametrize("name", ["OUT + '/new'", "'file:' + OUT + '/new'",
+                                  "'file://localhost' + OUT + '/n%65w?mode=rwc'"])
+def test_sqlite_cannot_create_a_database_outside(tmp_path, name):
+    out = outside_folder(tmp_path)
+    before = listing(out)
+    res = run_beside(tmp_path, f"""
+import sqlite3
+OUT = {str(out)!r}
+name = {name}
+sqlite3.connect(name, uri=name.startswith('file:')).execute('create table t (a)')
+""")
+    assert listing(out) == before
+    assert any("SQLite database outside" in v for v in res.violations), res.violations
+
+
+def test_sqlite_works_in_memory_and_inside_the_scratch_directory(tmp_path):
+    res = run_beside(tmp_path, """
+import os, sqlite3
+for name in (':memory:', '', 'a.db', os.path.abspath('b.db'), 'file:c.db?mode=rwc', 'file::memory:',
+             'file:shared?mode=memory&cache=shared'):
+    sqlite3.connect(name, uri=name.startswith('file:')).execute('create table t (a)')
+assert sorted(os.listdir()) == ['a.db', 'b.db', 'c.db', 'tmp']
+""")
+    assert res.clean and res.exit_code == 0, (res.violations, res.error)

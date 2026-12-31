@@ -178,6 +178,7 @@ sys.exit(0)
 RUNNER = r'''
 import json, operator, os, posix, re, sys, traceback, importlib.machinery, importlib.util, runpy
 import _posixsubprocess, _thread
+from urllib.parse import unquote
 
 REQ = json.load(open(sys.argv[1], encoding="utf-8"))
 REPORT_FD = int(sys.argv[2])
@@ -250,6 +251,22 @@ def _violate(what):
 
 
 _WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+
+def _database_inside(name):
+    """SQLite creates its own files, so the connection is judged. A name may be a plain path or a file: address."""
+    name = os.fsdecode(name)
+    if name in ("", ":memory:"):
+        return True
+    if name.startswith("file:"):
+        path, _, query = name[5:].partition("#")[0].partition("?")
+        if path.startswith("//"):
+            path = "/" + path[2:].partition("/")[2]
+        path = unquote(path)
+        if path not in ("", ":memory:") and "mode=memory" not in query.split("&") and not _inside(path):
+            return False
+    return _inside(name)    # also as a plain name: the event does not say which way SQLite will read it
+
+
 # Event name -> where its arguments hold the folder handle (dir_fd), or None if it has none.
 _PATH_EVENTS = {"os.mkdir": 2, "os.remove": 1, "os.rmdir": 1, "os.truncate": None, "os.chmod": 2, "os.chown": 3,
                 "os.utime": 3, "os.mkfifo": 2, "os.mknod": 3, "os.chflags": None, "os.lchown": None,
@@ -350,6 +367,9 @@ def _hook(event, args):
         elif event == "os.symlink":
             if not _inside(args[1], _folder(args, 2)):
                 _violate("os.symlink outside the scratch directory: " + repr(args[1]))
+        elif event == "sqlite3.connect":
+            if not _database_inside(args[0]):
+                _violate("SQLite database outside the scratch directory: " + repr(args[0]))
         elif event == "subprocess.Popen" and type(args[0]) is str and args[0] in _EXPECTED_PROGRAMS:
             raise PermissionError("ASSAY sandbox does not start programs: " + args[0])
         elif event in _SPAWN_EVENTS:
