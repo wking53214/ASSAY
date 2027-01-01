@@ -2657,31 +2657,6 @@
     },
     "category": "complexity",
     "confidence": null,
-    "detail": "/home/user/ASSAY/recovered-originals/quorum_state_governance_source.recovered.py:148\nThe arguments never mention the loop variable, so the call computes the same thing every iteration -- unless it has a side effect or reads something that changes, which the tree cannot see. Reported, never hoisted for you.\nMeasured redundancy across a whole run is a different finding: see `ghost-buster --profile`.",
-    "detector": "loop_invariant_call",
-    "disposition": null,
-    "disposition_note": "",
-    "evidence": {
-      "absolute_file": "/home/user/ASSAY/recovered-originals/quorum_state_governance_source.recovered.py",
-      "file": "recovered-originals/quorum_state_governance_source.recovered.py",
-      "line_end": null,
-      "line_start": 148,
-      "related_files": [],
-      "snippet": null
-    },
-    "first_seen": "2026-10-24T15:58:18.043067+00:00",
-    "id": "ghost-ad4ef43d4301",
-    "layer": "mechanical",
-    "severity": "minor",
-    "status": "suppressed",
-    "summary": "quorum_state_governance_source.recovered.py:148 `TypeError(...)` with arguments the loop never changes inside a loop"
-  },
-  {
-    "attributes": {
-      "kind": "loop_invariant_call"
-    },
-    "category": "complexity",
-    "confidence": null,
     "detail": "/home/user/ASSAY/specimens/reference/secure/artifact_2.py:213\nThe arguments never mention the loop variable, so the call computes the same thing every iteration -- unless it has a side effect or reads something that changes, which the tree cannot see. Reported, never hoisted for you.\nMeasured redundancy across a whole run is a different finding: see `ghost-buster --profile`.",
     "detector": "loop_invariant_call",
     "disposition": null,
